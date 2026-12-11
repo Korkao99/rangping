@@ -1,0 +1,23 @@
+// ค่าคงที่ของระบบ (Spec หัวข้อ 15) — SESSION_MS ต้องตรงกับ firestore.rules
+export const SESSION_MS = 9 * 60 * 60 * 1000;
+export const DRAFT_MS = 60 * 60 * 1000;
+export const INFO_DEADLINE_DAYS = 7;
+export const RETENTION_DAYS = 120;
+export const DAILY_CASE_LIMIT = 10;
+export const DAILY_POST_LIMIT = 10; // ต้องตรงกับ firestore.rules (postLimitValid)
+export const USERNAME_CHANGE_DAYS = 7; // ต้องตรงกับ firestore.rules (เปลี่ยนชื่อผู้ใช้)
+export const MAX_ITEMS = 10;
+export const MAX_FILES = 5;
+export const DESCRIPTION_MAX = 1000;
+export const COMMENT_MAX = 500;
+export const NOTE_MAX = 1000;
+export const PAGE_SIZE = 30;
+export const IMAGE_MAX_SIDE = 1280;
+export const THUMB_MAX_SIDE = 320;
+export const IMAGE_MAX_CHARS = 700_000; // data URL หลังบีบอัด ต้อง < 1 MB ต่อเอกสาร Firestore
+export const CAMPUS_CENTER = { lat: 13.966387, lng: 100.584598 };
+export const APP_NAME = "RangPing";
+export const DRAFT_KEY = "rp.reportDraft.v1";
+export const LAST_PLACE_KEY = "rp.lastPlace.v1";
+export const PHONE_RE = /^0[689]\d{8}$/;
+export const USERNAME_RE = /^[a-zA-Z0-9_.\u0E00-\u0E7F]{3,20}$/;

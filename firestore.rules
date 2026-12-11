@@ -1,0 +1,550 @@
+rules_version = '2';
+
+// RangPing — Firestore Security Rules (แพ็กเกจ Spark: ไม่มี Cloud Functions)
+// ทุกการตรวจสิทธิ์และความถูกต้องของข้อมูลทำที่นี่ หน้าเว็บเขียนเป็น batch/transaction
+// ที่ต้องผ่านกฎเหล่านี้ทั้งหมด ถ้าส่วนใดไม่ผ่าน batch ทั้งชุดถูกปฏิเสธ
+//
+// ค่าที่ต้องตรงกับ src/lib/constants.js : SESSION_MS (9 ชม.), DAILY_CASE_LIMIT (10)
+// ตารางสถานะต้องตรงกับ src/lib/status.js : TRANSITIONS
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- เซสชันและบทบาท ----------
+    function signedIn() { return request.auth != null; }
+    function sessionValid() {
+      return signedIn()
+        && request.time.toMillis() - request.auth.token.auth_time * 1000 < 9 * 60 * 60 * 1000;
+    }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function me() { return get(userPath(request.auth.uid)).data; }
+    function active() {
+      return sessionValid() && exists(userPath(request.auth.uid)) && me().status == 'active';
+    }
+    function isAdmin() { return active() && me().role == 'admin'; }
+    function emailVerified() { return request.auth.token.email_verified == true; }
+
+    // ---------- เรื่อง ----------
+    function casePath(caseId) { return /databases/$(database)/documents/cases/$(caseId); }
+    function ownerPath(caseId) { return /databases/$(database)/documents/cases/$(caseId)/private/owner; }
+    function auditPath(id) { return /databases/$(database)/documents/auditLog/$(id); }
+    function isCaseReporter(caseId) {
+      return exists(ownerPath(caseId)) && request.auth.uid in get(ownerPath(caseId)).data.reporterUids;
+    }
+    function isCaseReporterAfter(caseId) {
+      return existsAfter(ownerPath(caseId)) && request.auth.uid in getAfter(ownerPath(caseId)).data.reporterUids;
+    }
+    function isPublic(c) { return c.publicVisible == true && c.hidden == false; }
+    function openStatuses() { return ['NEW', 'RECEIVED', 'IN_PROGRESS', 'NEEDS_INFO']; }
+    function allowedNext(from) {
+      return {
+        'NEW': ['RECEIVED', 'DONE', 'REJECTED', 'LINKED'],
+        'RECEIVED': ['IN_PROGRESS', 'DONE', 'REJECTED', 'LINKED', 'NEEDS_INFO'],
+        'IN_PROGRESS': ['DONE', 'REJECTED', 'NEEDS_INFO'],
+        'NEEDS_INFO': ['RECEIVED', 'DONE'],
+        'DONE': [], 'REJECTED': [], 'LINKED': []
+      }[from];
+    }
+    function canReadCase(caseId, c) {
+      return isAdmin() || (active() && (isPublic(c) || isCaseReporter(caseId)));
+    }
+    function revisionAudited(caseId, rev) {
+      return existsAfter(auditPath(caseId + '_' + string(rev)));
+    }
+    function settingsPath() { return /databases/$(database)/documents/settings/public; }
+    function dailyLimit() {
+      return exists(settingsPath()) ? get(settingsPath()).data.get('dailyCaseLimit', 10) : 10;
+    }
+
+    // ข้อมูลที่ยอมให้มีในเอกสารเรื่อง — ห้ามมี uid ชื่อ อีเมล เบอร์ (AC-29)
+    function caseKeys() {
+      return ['categoryId', 'items', 'itemsTotal', 'itemsFixed', 'location', 'description',
+        'status', 'priority', 'priorityRank', 'publicVisible', 'hidden', 'hiddenReason',
+        'revision', 'reporterCount', 'voteCount', 'followerCount', 'mediaCount',
+        'linkedToCaseId', 'linkedFromCount', 'rejectReason', 'rejectNote', 'doneNote',
+        'unfixedNote', 'infoNote', 'infoDeadline', 'infoAnswer', 'infoAnsweredAt',
+        'ratingSum', 'ratingCount', 'coverThumb', 'createdAt', 'updatedAt', 'closedAt', 'purgedAt'];
+    }
+
+    // หมายเลขเรื่อง: id = "<ปี>-<ลำดับ>" ออกจากตัวนับ counters/case-<ปี> ใน batch เดียวกัน
+    function caseNumberValid(caseId) {
+      let parts = caseId.split('-');
+      let counter = /databases/$(database)/documents/counters/$('case-' + parts[0]);
+      let n = int(parts[1]);
+      return parts.size() == 2
+        && existsAfter(counter) && getAfter(counter).data.next == n + 1
+        && ((!exists(counter) && n == 1) || (exists(counter) && get(counter).data.next == n));
+    }
+
+    function publicVisibleValid(c) {
+      let cat = /databases/$(database)/documents/categories/$(c.categoryId);
+      return (exists(cat) && c.publicVisible == get(cat).data.publicVisible)
+        || (!exists(cat) && c.publicVisible == (c.categoryId != 'safety'));
+    }
+
+    // จำกัดจำนวนเรื่องต่อวัน (วันตามเวลา UTC = เริ่มนับใหม่ 07:00 น. เวลาไทย)
+    function limitsValid() {
+      let p = /databases/$(database)/documents/users/$(request.auth.uid)/private/limits;
+      return existsAfter(p)
+        && getAfter(p).data.at == request.time
+        && getAfter(p).data.count <= dailyLimit()
+        && (!exists(p) || get(p).data.at.date() != request.time.date()
+            || getAfter(p).data.count == get(p).data.count + 1);
+    }
+
+    function newCaseValid(caseId) {
+      let c = request.resource.data;
+      return active() && emailVerified()
+        && c.keys().hasOnly(caseKeys())
+        && caseNumberValid(caseId)
+        && publicVisibleValid(c)
+        && c.status == 'NEW' && c.revision == 1 && c.hidden == false
+        && c.reporterCount == 1 && c.voteCount == 0 && c.followerCount == 0
+        && c.ratingSum == 0 && c.ratingCount == 0 && c.linkedFromCount == 0
+        && c.items is list && c.items.size() >= 1 && c.items.size() <= 10
+        && c.itemsTotal == c.items.size() && c.itemsFixed == 0
+        && c.mediaCount is int && c.mediaCount >= 0 && c.mediaCount <= 5
+        && (!('coverThumb' in c) || (c.coverThumb is string && c.coverThumb.size() < 60000))
+        && (!('description' in c) || (c.description is string && c.description.size() <= 1000))
+        && c.createdAt == request.time && c.updatedAt == request.time
+        && getAfter(ownerPath(caseId)).data.reporterUid == request.auth.uid
+        && revisionAudited(caseId, 1)
+        && limitsValid();
+    }
+
+    // ผู้ดูแลระบบเปลี่ยนเรื่อง: ต้องเพิ่ม revision ทีละ 1 และมี audit log ของ revision นั้นใน batch เดียวกัน
+    function adminCaseUpdateValid(caseId) {
+      let o = resource.data;
+      let c = request.resource.data;
+      return isAdmin()
+        && c.keys().hasOnly(caseKeys())
+        && c.revision == o.revision + 1
+        && revisionAudited(caseId, c.revision)
+        && c.updatedAt == request.time
+        && (c.status == o.status || c.status in allowedNext(o.status))
+        && (c.status == o.status || statusRequirements(o, c));
+    }
+    function statusRequirements(o, c) {
+      return (c.status == 'DONE'
+          && c.get('doneNote', null) is string && c.doneNote.size() > 0 && c.closedAt == request.time
+          && (o.status != 'NEEDS_INFO' || o.infoDeadline < request.time))
+        || (c.status == 'REJECTED'
+          && c.get('rejectReason', '') in ['NOT_RESPONSIBLE', 'NOT_FOUND', 'NEEDS_BUDGET', 'NOT_A_PROBLEM', 'INAPPROPRIATE', 'FALSE_REPORT', 'OTHER']
+          && (c.rejectReason != 'OTHER' || (c.get('rejectNote', null) is string && c.rejectNote.size() > 0))
+          && c.closedAt == request.time)
+        || (c.status == 'NEEDS_INFO'
+          && c.get('infoNote', null) is string && c.infoNote.size() > 0 && c.get('infoDeadline', null) is timestamp)
+        || (c.status == 'LINKED'
+          && c.get('linkedToCaseId', null) is string && c.linkedToCaseId != o.get('linkedToCaseId', null)
+          && existsAfter(casePath(c.linkedToCaseId))
+          && getAfter(casePath(c.linkedToCaseId)).data.status in openStatuses()
+          && c.closedAt == request.time)
+        || (c.status in ['RECEIVED', 'IN_PROGRESS'] && o.status != 'NEEDS_INFO');
+    }
+
+    // ผู้แจ้งตอบข้อมูลเพิ่ม: NEEDS_INFO -> RECEIVED
+    function answerInfoValid(caseId) {
+      let o = resource.data;
+      let c = request.resource.data;
+      return active() && isCaseReporter(caseId)
+        && o.status == 'NEEDS_INFO' && c.status == 'RECEIVED'
+        && c.revision == o.revision + 1 && revisionAudited(caseId, c.revision)
+        && c.get('infoAnswer', null) is string && c.infoAnswer.size() > 0 && c.infoAnswer.size() <= 1000
+        && c.infoAnsweredAt == request.time && c.updatedAt == request.time
+        && c.diff(o).affectedKeys().hasOnly(['status', 'revision', 'infoAnswer', 'infoAnsweredAt', 'updatedAt']);
+    }
+
+    // ตัวนับ +1 / ติดตาม เปลี่ยนได้ทีละ 1 พร้อมเอกสาร vote/follow ของตัวเองใน batch เดียวกัน
+    function counterUpdateValid(caseId, field, sub) {
+      let o = resource.data;
+      let c = request.resource.data;
+      let p = /databases/$(database)/documents/cases/$(caseId)/$(sub)/$(request.auth.uid);
+      return active() && c.diff(o).affectedKeys().hasOnly([field])
+        && ((c[field] == o[field] + 1 && !exists(p) && existsAfter(p))
+         || (c[field] == o[field] - 1 && exists(p) && !existsAfter(p)));
+    }
+
+    function ratingUpdateValid(caseId) {
+      let o = resource.data;
+      let c = request.resource.data;
+      let p = /databases/$(database)/documents/cases/$(caseId)/ratings/$(request.auth.uid);
+      return active() && isCaseReporter(caseId) && o.status == 'DONE'
+        && c.diff(o).affectedKeys().hasOnly(['ratingSum', 'ratingCount'])
+        && !exists(p) && existsAfter(p)
+        && c.ratingCount == o.ratingCount + 1
+        && c.ratingSum == o.ratingSum + getAfter(p).data.score;
+    }
+
+    // ---------- ข้อมูลอ้างอิง: อ่านได้ทุกคน (รวมผู้เยี่ยมชม) เขียนได้เฉพาะผู้ดูแลระบบ ----------
+    match /categories/{id}        { allow read: if true; allow write: if isAdmin(); }
+    match /buildings/{id}         { allow read: if true; allow write: if isAdmin(); }
+    match /locationPoints/{id}    { allow read: if true; allow write: if isAdmin(); }
+    match /emergencyContacts/{id} { allow read: if true; allow write: if isAdmin(); }
+
+    match /settings/public {
+      allow read: if true;
+      // เปลี่ยน adminUid ได้เมื่อผู้ใช้คนใหม่เป็น admin แล้วใน batch เดียวกัน (โอนสิทธิ์)
+      allow create, update: if isAdmin()
+        && (!('adminUid' in request.resource.data)
+            || getAfter(userPath(request.resource.data.adminUid)).data.role == 'admin');
+      allow delete: if false;
+    }
+
+    // ---------- ผู้ใช้ ----------
+    match /usernames/{lower} {
+      allow get: if signedIn();
+      allow create: if sessionValid() && request.resource.data.uid == request.auth.uid
+        && getAfter(userPath(request.auth.uid)).data.usernameLower == lower;
+      allow delete: if sessionValid() && resource.data.uid == request.auth.uid;
+      allow update: if false;
+    }
+
+    match /users/{uid} {
+      // อ่านเอกสารตัวเองได้แม้ยังไม่มีหรือถูกระงับ (ใช้แสดงหน้าตั้งค่าบัญชี/หน้าถูกระงับ)
+      allow read: if (sessionValid() && request.auth.uid == uid) || isAdmin();
+      allow create: if sessionValid() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['username', 'usernameLower', 'displayName', 'role', 'status', 'createdAt'])
+        && request.resource.data.role == 'reporter'
+        && request.resource.data.status == 'active'
+        && request.resource.data.usernameLower == request.resource.data.username.lower()
+        && request.resource.data.createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower));
+      allow update: if
+        // ผู้ใช้แก้ชื่อที่แสดงของตัวเองได้
+        (active() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName']))
+        // เปลี่ยนชื่อผู้ใช้: ชื่อใหม่ต้องจองในตารางชื่อ (usernames) พร้อมปล่อยชื่อเก่าใน batch เดียวกัน และเว้น 7 วันต่อครั้ง
+        || (active() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['username', 'usernameLower', 'displayName', 'usernameChangedAt'])
+          && request.resource.data.username is string
+          && request.resource.data.username.matches('^[^/ ]{3,20}$')
+          && request.resource.data.usernameLower == request.resource.data.username.lower()
+          && request.resource.data.usernameLower != resource.data.usernameLower
+          && request.resource.data.usernameChangedAt == request.time
+          && (!('usernameChangedAt' in resource.data) || resource.data.usernameChangedAt < request.time - duration.value(7, 'd'))
+          && (request.resource.data.displayName == resource.data.displayName || request.resource.data.displayName == request.resource.data.username)
+          && existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower))
+          && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameLower)).data.uid == uid
+          && !existsAfter(/databases/$(database)/documents/usernames/$(resource.data.usernameLower)))
+        // ผู้ดูแลระบบระงับ/ยกเลิกระงับผู้อื่น
+        || (isAdmin() && request.auth.uid != uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status in ['active', 'suspended'])
+        // โอนสิทธิ์: ผู้รับเป็น admin ได้เมื่อผู้โอนลดตัวเองเป็น reporter ใน batch เดียวกัน (มี admin ได้ 1 คน)
+        || (isAdmin() && request.auth.uid != uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+          && request.resource.data.role == 'admin' && resource.data.status == 'active'
+          && getAfter(userPath(request.auth.uid)).data.role == 'reporter'
+          && getAfter(settingsPath()).data.adminUid == uid)
+        || (isAdmin() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+          && request.resource.data.role == 'reporter'
+          && getAfter(settingsPath()).data.adminUid != uid
+          && getAfter(userPath(getAfter(settingsPath()).data.adminUid)).data.role == 'admin');
+      allow delete: if sessionValid() && request.auth.uid == uid && resource.data.role != 'admin';
+
+      match /private/profile {
+        allow read: if (sessionValid() && request.auth.uid == uid) || isAdmin();
+        allow create, update: if sessionValid() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['email', 'phone', 'createdAt', 'updatedAt'])
+          && request.resource.data.phone.matches('^0[689][0-9]{8}$');
+        allow delete: if sessionValid() && request.auth.uid == uid;
+      }
+      match /private/limits {
+        allow read: if sessionValid() && request.auth.uid == uid;
+        allow create: if active() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['at', 'count'])
+          && request.resource.data.at == request.time && request.resource.data.count == 1;
+        allow update: if active() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['at', 'count'])
+          && request.resource.data.at == request.time
+          && ((resource.data.at.date() == request.time.date() && request.resource.data.count == resource.data.count + 1)
+            || (resource.data.at.date() != request.time.date() && request.resource.data.count == 1));
+        allow delete: if false;
+      }
+      match /private/postLimits {
+        allow read: if sessionValid() && request.auth.uid == uid;
+        allow create: if active() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['at', 'count'])
+          && request.resource.data.at == request.time && request.resource.data.count == 1;
+        allow update: if active() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['at', 'count'])
+          && request.resource.data.at == request.time
+          && ((resource.data.at.date() == request.time.date() && request.resource.data.count == resource.data.count + 1)
+            || (resource.data.at.date() != request.time.date() && request.resource.data.count == 1));
+        allow delete: if false;
+      }
+      match /prefs/notifications {
+        allow read: if (active() && request.auth.uid == uid) || isAdmin();
+        allow create, update: if active() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['externalEnabled'])
+          && request.resource.data.externalEnabled is bool;
+        allow delete: if sessionValid() && request.auth.uid == uid;
+      }
+      match /myCases/{caseId} {
+        allow read: if (active() && request.auth.uid == uid) || isAdmin();
+        allow create: if (active() && request.auth.uid == uid && isCaseReporterAfter(caseId)) || isAdmin();
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+    }
+
+    // ---------- เรื่อง ----------
+    match /cases/{caseId} {
+      allow get: if canReadCase(caseId, resource.data);
+      // query ต้องกรอง publicVisible == true และ hidden == false เสมอ (ยกเว้นผู้ดูแลระบบ)
+      allow list: if isAdmin() || (active() && isPublic(resource.data));
+      allow create: if newCaseValid(caseId);
+      allow update: if adminCaseUpdateValid(caseId)
+        || answerInfoValid(caseId)
+        || counterUpdateValid(caseId, 'voteCount', 'votes')
+        || counterUpdateValid(caseId, 'followerCount', 'follows')
+        || ratingUpdateValid(caseId);
+      allow delete: if false;
+
+      match /private/owner {
+        allow read: if isAdmin() || (active() && isCaseReporter(caseId));
+        allow create: if active() && !exists(casePath(caseId)) && existsAfter(casePath(caseId))
+          && request.resource.data.reporterUid == request.auth.uid
+          && request.resource.data.reporterUids == [request.auth.uid]
+          && request.resource.data.coReporters == [];
+        allow update: if isAdmin();
+        allow delete: if false;
+      }
+      match /notes/{id} {
+        allow read, create, delete: if isAdmin();
+        allow update: if false;
+      }
+      match /events/{id} {
+        allow read: if canReadCase(caseId, get(casePath(caseId)).data);
+        allow create: if request.resource.data.at == request.time
+          && (isAdmin()
+            || (active() && isCaseReporterAfter(caseId)
+              && request.resource.data.action in ['create', 'answerInfo']
+              && getAfter(casePath(caseId)).data.revision
+                 != (exists(casePath(caseId)) ? get(casePath(caseId)).data.revision : 0)));
+        allow update, delete: if false;
+      }
+      match /media/{id} {
+        allow read: if canReadCase(caseId, get(casePath(caseId)).data);
+        allow create: if request.resource.data.data is string
+          && request.resource.data.data.size() < 700000
+          && request.resource.data.thumb is string
+          && request.resource.data.thumb.size() < 60000
+          && request.resource.data.createdAt == request.time
+          && (isAdmin()
+            || (active() && !exists(casePath(caseId)) && existsAfter(casePath(caseId))
+              && getAfter(ownerPath(caseId)).data.reporterUid == request.auth.uid
+              && request.resource.data.kind == 'report'));
+        allow delete: if isAdmin();
+        allow update: if false;
+      }
+      match /votes/{uid} {
+        allow read: if isAdmin() || (active() && request.auth.uid == uid);
+        allow create: if (isAdmin()
+            || (active() && request.auth.uid == uid
+              && isPublic(get(casePath(caseId)).data)
+              && get(casePath(caseId)).data.status in openStatuses()
+              && !isCaseReporter(caseId)))
+          && request.resource.data.keys().hasOnly(['at']);
+        allow delete: if isAdmin() || (active() && request.auth.uid == uid);
+        allow update: if false;
+      }
+      match /follows/{uid} {
+        allow read: if isAdmin() || (active() && request.auth.uid == uid);
+        allow create: if (isAdmin()
+            || (active() && request.auth.uid == uid && canReadCase(caseId, get(casePath(caseId)).data)))
+          && request.resource.data.keys().hasOnly(['at']);
+        allow delete: if isAdmin() || (active() && request.auth.uid == uid);
+        allow update: if false;
+      }
+      match /ratings/{uid} {
+        allow read: if isAdmin() || (active() && request.auth.uid == uid);
+        allow delete: if isAdmin();
+        allow create: if active() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['score', 'comment', 'at'])
+          && request.resource.data.score is int
+          && request.resource.data.score >= 1 && request.resource.data.score <= 5
+          && request.resource.data.comment is string && request.resource.data.comment.size() <= 500
+          && request.resource.data.at == request.time;
+        allow update: if false;
+      }
+    }
+
+    // รายการสรุปสำหรับผู้เยี่ยมชม: ต้องสอดคล้องกับเอกสารเรื่องหลังเขียนเสมอ
+    match /caseSummaries/{caseId} {
+      allow get: if resource.data.guestVisible == true || isAdmin();
+      allow list: if resource.data.guestVisible == true || isAdmin();
+      allow create, update: if active() && summaryValid(caseId);
+      allow delete: if isAdmin();
+    }
+    function summaryValid(caseId) {
+      let c = getAfter(casePath(caseId)).data;
+      let s = request.resource.data;
+      let count = c.reporterCount + c.voteCount;
+      return s.keys().hasOnly(['categoryId', 'buildingId', 'locationPointId', 'floor', 'status', 'createdAt', 'count', 'guestVisible', 'updatedAt'])
+        && s.categoryId == c.categoryId
+        && s.buildingId == c.location.get('buildingId', null)
+        && s.locationPointId == c.location.get('locationPointId', null)
+        && s.floor == c.location.get('floor', null)
+        && s.status == c.status
+        && s.createdAt == c.createdAt
+        && s.count == count
+        && s.guestVisible == (isPublic(c) && c.status in openStatuses())
+        && s.updatedAt == request.time;
+    }
+
+    // ---------- กระดานพูดคุย: เฉพาะผู้ที่เข้าสู่ระบบ (ผู้เยี่ยมชมอ่านไม่ได้) ----------
+    function postPath(postId) { return /databases/$(database)/documents/posts/$(postId); }
+    function commentPath(postId, cid) { return /databases/$(database)/documents/posts/$(postId)/comments/$(cid); }
+    function authorValid(d) {
+      return d.authorUid == request.auth.uid
+        && d.authorName == me().get('displayName', me().username)
+        && d.authorRole == me().role;
+    }
+    function votePath(postId) { return /databases/$(database)/documents/posts/$(postId)/votes/$(request.auth.uid); }
+    function voteCountsOk(postId) {
+      let b = exists(votePath(postId)) ? get(votePath(postId)).data.value : 0;
+      let a = existsAfter(votePath(postId)) ? getAfter(votePath(postId)).data.value : 0;
+      let o = resource.data;
+      let d = request.resource.data;
+      return a != b
+        && d.up == o.get('up', 0) + (a == 1 ? 1 : 0) - (b == 1 ? 1 : 0)
+        && d.down == o.get('down', 0) + (a == -1 ? 1 : 0) - (b == -1 ? 1 : 0);
+    }
+    // จำกัดจำนวนโพสต์ต่อวัน (วัน UTC เหมือนโควตาแจ้งเรื่อง) ต้องอัปเดตตัวนับใน batch เดียวกัน
+    function postLimitValid() {
+      let p = /databases/$(database)/documents/users/$(request.auth.uid)/private/postLimits;
+      let sameDay = exists(p) && get(p).data.at.date() == request.time.date();
+      return existsAfter(p)
+        && getAfter(p).data.at == request.time
+        && getAfter(p).data.count <= 10
+        && getAfter(p).data.count == (sameDay ? get(p).data.count + 1 : 1);
+    }
+    // แจ้งเตือนเจ้าของโพสต์เมื่อมีคนตอบ: ต้องเกิดใน batch เดียวกับการเพิ่มความคิดเห็นจริง และส่งถึงเจ้าของโพสต์เท่านั้น
+    function postCommentNotifValid(d) {
+      return d.type == 'POST_COMMENT' && d.caseId == null
+        && d.link is string && d.link.matches('^/board/[A-Za-z0-9]+$')
+        && d.title is string && d.title.size() <= 100 && d.body is string && d.body.size() <= 160
+        && d.uid != request.auth.uid
+        && get(postPath(d.link.split('/')[2])).data.authorUid == d.uid
+        && getAfter(postPath(d.link.split('/')[2])).data.lastCommentAt == request.time;
+    }
+    match /posts/{postId} {
+      allow read: if active();
+      allow create: if active() && emailVerified()
+        && request.resource.data.keys().hasOnly(['authorUid', 'authorName', 'authorRole', 'text', 'commentCount', 'pinned', 'createdAt', 'lastCommentAt'])
+        && authorValid(request.resource.data)
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 2000
+        && request.resource.data.commentCount == 0 && request.resource.data.pinned == false
+        && request.resource.data.createdAt == request.time && request.resource.data.lastCommentAt == request.time
+        && postLimitValid();
+      // ตัวนับความคิดเห็นเปลี่ยนได้ทีละ 1 พร้อมสร้าง/ลบความคิดเห็นนั้นจริงใน batch เดียวกัน · ผู้ดูแลระบบปักหมุดได้
+      allow update: if active() && (
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['commentCount', 'lastCommentAt', 'lastCommentId'])
+          && request.resource.data.commentCount == resource.data.commentCount + 1
+          && request.resource.data.lastCommentAt == request.time
+          && !exists(commentPath(postId, request.resource.data.lastCommentId))
+          && existsAfter(commentPath(postId, request.resource.data.lastCommentId)))
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['commentCount', 'removedCommentId'])
+          && request.resource.data.commentCount == resource.data.commentCount - 1
+          && exists(commentPath(postId, request.resource.data.removedCommentId))
+          && !existsAfter(commentPath(postId, request.resource.data.removedCommentId)))
+        || (isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned'])
+          && request.resource.data.pinned is bool)
+        // รีแอคชัน +1/-1: ตัวนับ up/down ต้องตรงกับเอกสารโหวตของผู้กดใน batch เดียวกันพอดี
+        || (emailVerified() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['up', 'down', 'voteBy', 'voteAt'])
+          && request.resource.data.voteBy == request.auth.uid
+          && request.resource.data.voteAt == request.time
+          && voteCountsOk(postId)));
+      allow delete: if active() && (resource.data.authorUid == request.auth.uid || isAdmin());
+
+      // โหวตของผู้ใช้แต่ละคน: เอกสารชื่อ = uid ตัวเอง, อ่านได้เฉพาะของตัวเอง
+      match /votes/{vid} {
+        allow read: if active() && vid == request.auth.uid;
+        allow create, update: if active() && emailVerified() && vid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['value'])
+          && (request.resource.data.value == 1 || request.resource.data.value == -1)
+          && getAfter(postPath(postId)).data.get('voteBy', '') == vid
+          && getAfter(postPath(postId)).data.get('voteAt', null) == request.time;
+        allow delete: if active() && vid == request.auth.uid
+          && getAfter(postPath(postId)).data.get('voteBy', '') == vid
+          && getAfter(postPath(postId)).data.get('voteAt', null) == request.time;
+      }
+
+      match /comments/{cid} {
+        allow read: if active();
+        allow create: if active() && emailVerified()
+          && request.resource.data.keys().hasOnly(['authorUid', 'authorName', 'authorRole', 'text', 'createdAt'])
+          && authorValid(request.resource.data)
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 1000
+          && request.resource.data.createdAt == request.time
+          && getAfter(postPath(postId)).data.get('lastCommentId', '') == cid;
+        // ผู้เขียนความคิดเห็น เจ้าของโพสต์ หรือผู้ดูแลระบบลบได้
+        allow delete: if active()
+          && (resource.data.authorUid == request.auth.uid || get(postPath(postId)).data.authorUid == request.auth.uid || isAdmin())
+          && getAfter(postPath(postId)).data.get('removedCommentId', '') == cid;
+        allow update: if false;
+      }
+    }
+
+    // ---------- ตัวนับหมายเลขเรื่อง ----------
+    match /counters/{id} {
+      allow read: if active();
+      allow create: if active() && id.matches('^case-[0-9]{4}$')
+        && request.resource.data.next == 2
+        && existsAfter(casePath(id.split('-')[1] + '-1'));
+      allow update: if active()
+        && request.resource.data.next == resource.data.next + 1
+        && !exists(casePath(id.split('-')[1] + '-' + string(resource.data.next)))
+        && existsAfter(casePath(id.split('-')[1] + '-' + string(resource.data.next)));
+      allow delete: if false;
+    }
+
+    // ---------- รายงานโพสต์/ความคิดเห็นที่ไม่เหมาะสม (ผู้ดูแลระบบอ่านได้คนเดียว) ----------
+    match /postReports/{id} {
+      allow read: if isAdmin();
+      allow create: if active() && emailVerified()
+        && request.resource.data.keys().hasOnly(['reporterUid', 'postId', 'commentId', 'reason', 'excerpt', 'createdAt'])
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.postId is string && exists(postPath(request.resource.data.postId))
+        && (request.resource.data.commentId == null || request.resource.data.commentId is string)
+        && id == request.auth.uid + '_' + (request.resource.data.commentId != null ? request.resource.data.commentId : request.resource.data.postId)
+        && request.resource.data.reason in ['SPAM', 'ABUSIVE', 'OTHER']
+        && request.resource.data.excerpt is string && request.resource.data.excerpt.size() <= 120
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // ---------- แจ้งเตือนในระบบ ----------
+    match /notifications/{id} {
+      allow read: if active() && resource.data.uid == request.auth.uid;
+      allow create: if active()
+        && request.resource.data.keys().hasOnly(['uid', 'caseId', 'type', 'title', 'body', 'link', 'createdAt', 'readAt'])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.readAt == null
+        && (isAdmin()
+          || (exists(settingsPath())
+            && request.resource.data.uid == get(settingsPath()).data.adminUid
+            && request.resource.data.type in ['NEW_CASE', 'NEW_CASE_URGENT', 'INFO_ANSWERED', 'POST_REPORT'])
+          || (emailVerified() && request.resource.data.type == 'POST_COMMENT' && postCommentNotifValid(request.resource.data)));
+      allow update: if active() && resource.data.uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']);
+      allow delete: if active() && resource.data.uid == request.auth.uid;
+    }
+
+    // ---------- บันทึกการใช้งาน (แก้หรือลบไม่ได้ ยกเว้นลบตามรอบโดยผู้ดูแลระบบ) ----------
+    match /auditLog/{id} {
+      allow read: if isAdmin();
+      allow create: if active()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.at == request.time
+        && (isAdmin() || request.resource.data.action in ['createCase', 'answerInfo']);
+      allow update: if false;
+      allow delete: if isAdmin() && resource.data.at < request.time - duration.value(120, 'd');
+    }
+  }
+}
