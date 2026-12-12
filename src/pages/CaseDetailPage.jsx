@@ -54,7 +54,9 @@ export function CaseView({ c, s, lookups, adminPanel = null }) {
           <Link to={adminPanel ? "/admin" : "/home"} className="btn ghost small" style={{ paddingLeft: 0 }}><ArrowLeft size={18} /> {t("กลับ")}</Link>
           <div className="row" style={{ marginTop: 6 }}><StatusBadge status={c.status} /><PriorityBadge priority={c.priority} />{c.hidden && <span className="badge muted plain">{t("ซ่อนอยู่")}</span>}{!c.publicVisible && <span className="badge muted plain">{t("ไม่แสดงสาธารณะ")}</span>}</div>
           <h1 style={{ marginTop: 10 }}><CatIcon name={cat?.icon} size={24} /> {cat?.name ? t(cat.name) : cat?.name}</h1>
-          <p className="muted" style={{ margin: 0 }}>{t("{code} · แจ้ง{ago}", { code: caseCode(c.id), ago: timeAgo(c.createdAt) })}</p>
+          <p className="muted" style={{ margin: 0 }}>{t("{code} · แจ้ง{ago}", { code: caseCode(c.id), ago: timeAgo(c.createdAt) })}{" "}
+            <button type="button" className="btn small ghost" style={{ minHeight: 28, padding: "0 8px" }} aria-label={t("คัดลอกเลขเรื่อง")}
+              onClick={async () => { try { await navigator.clipboard.writeText(caseCode(c.id)); toast(t("คัดลอกเลขเรื่องแล้ว")); } catch { toast(t("คัดลอกไม่สำเร็จ"), { error: true }); } }}>{t("คัดลอก")}</button></p>
         </div>
 
         <div className="panel stack">
@@ -107,7 +109,7 @@ export function CaseView({ c, s, lookups, adminPanel = null }) {
                 {follow.data ? <><BellOff size={18} /> {t("เลิกติดตาม")}</> : <><BellRing size={18} /> {t("ติดตาม")}</>}
               </button>
             )}
-            {s.isAdmin && <Link className="btn" to={`/admin/cases/${c.id}`}><Settings2 size={18} /> {t("จัดการเรื่องนี้")}</Link>}
+            {s.isAdmin && !s.asReporter && <Link className="btn" to={`/admin/cases/${c.id}`}><Settings2 size={18} /> {t("จัดการเรื่องนี้")}</Link>}
           </div>
         )}
 

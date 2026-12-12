@@ -13,7 +13,14 @@ export function useLiveQuery(makeQuery, deps, { enabled = true } = {}) {
     if (!q) { setState({ loading: false, docs: [], error: null }); return; }
     let poll = null, alive = true;
     const toDocs = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const unsub = onSnapshot(q, (snap) => alive && setState({ loading: false, docs: toDocs(snap), error: null }),
+    // ผลจากแคชที่ว่างเปล่ายังไม่ใช่คำตอบ: รอผลจากเซิร์ฟเวอร์ (สูงสุด 4 วินาที กรณีออฟไลน์) กันขึ้น "ยังไม่มีเรื่อง" ก่อนโหลดเสร็จ
+    const wait = setTimeout(() => alive && setState((s) => (s.loading ? { loading: false, docs: [], error: null } : s)), 4000);
+    const unsub = onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
+      if (!alive) return;
+      if (snap.empty && snap.metadata.fromCache) return;
+      clearTimeout(wait);
+      setState({ loading: false, docs: toDocs(snap), error: null });
+    },
       (error) => {
         if (!alive) return;
         setState((s) => ({ ...s, loading: false, error }));
@@ -21,7 +28,7 @@ export function useLiveQuery(makeQuery, deps, { enabled = true } = {}) {
         const run = () => getDocs(q).then((snap) => alive && setState({ loading: false, docs: toDocs(snap), error: null })).catch(() => {});
         run(); poll = setInterval(run, 30_000);
       });
-    return () => { alive = false; unsub(); clearInterval(poll); };
+    return () => { alive = false; clearTimeout(wait); unsub(); clearInterval(poll); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, enabled]);
   return state;

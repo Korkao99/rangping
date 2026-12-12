@@ -25,6 +25,7 @@ export default function AdminQueuePage() {
   const nav = useNavigate();
   const [tab, setTab] = useState("new");
   const [cat, setCat] = useState(""); const [bld, setBld] = useState(""); const [pri, setPri] = useState("");
+  const [q, setQ] = useState("");
   const [sel, setSel] = useState(new Set());
   const [bulkNote, setBulkNote] = useState(DONE_TEMPLATES[0]);
   const [busy, setBusy] = useState(false);
@@ -37,7 +38,12 @@ export default function AdminQueuePage() {
   }, [tab]);
   const counts = useLiveQuery(() => query(collection(db, "cases"), where("status", "in", ["NEW", "RECEIVED", "IN_PROGRESS", "NEEDS_INFO"]), limit(500)), []);
   const countOf = (k) => (TABS[k].statuses ? counts.docs.filter((c) => TABS[k].statuses.includes(c.status)).length : null);
-  const rows = useMemo(() => live.docs.filter((c) => (!cat || c.categoryId === cat) && (!bld || c.location?.buildingId === bld) && (!pri || c.priority === pri)), [live.docs, cat, bld, pri]);
+  const rows = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const hit = (c) => !needle || caseCode(c.id).toLowerCase().includes(needle) || c.id.includes(needle)
+      || (c.description || "").toLowerCase().includes(needle) || (c.items || []).some((i) => (i.otherText || "").toLowerCase().includes(needle));
+    return live.docs.filter((c) => (!cat || c.categoryId === cat) && (!bld || c.location?.buildingId === bld) && (!pri || c.priority === pri) && hit(c));
+  }, [live.docs, cat, bld, pri, q]);
   const toggle = (id) => setSel((x) => { const n = new Set(x); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   const bulk = async (action) => {
@@ -60,6 +66,7 @@ export default function AdminQueuePage() {
       <div className="tabs" role="tablist">
         {Object.entries(TABS).map(([k, tb]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); setSel(new Set()); }}>{t(tb.label)}{countOf(k) != null ? ` (${countOf(k)})` : ""}</button>)}
       </div>
+      <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("ค้นหาด้วยเลข RP หรือคำในรายละเอียด")} aria-label={t("ค้นหาเรื่อง")} />
       <div className="toolbar">
         <select className="select" value={cat} onChange={(e) => setCat(e.target.value)} aria-label={t("หมวด")}><option value="">{t("ทุกหมวด")}</option>{lookups.categories.map((c) => <option key={c.id} value={c.id}>{t(c.name)}</option>)}</select>
         <select className="select" value={bld} onChange={(e) => setBld(e.target.value)} aria-label={t("อาคาร")}><option value="">{t("ทุกอาคาร")}</option>{lookups.buildings.map((b) => <option key={b.id} value={b.id}>{t("อาคาร {code}", { code: b.code })}</option>)}</select>

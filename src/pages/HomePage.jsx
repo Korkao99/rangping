@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { collection, limit, orderBy, query, where } from "firebase/firestore";
 import { Plus, SearchX } from "lucide-react";
@@ -12,10 +12,12 @@ import { t } from "../lib/i18n";
 export default function HomePage() {
   const s = useSession();
   const lookups = useLookups();
-  const [tab, setTab] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("open");
-  const [cat, setCat] = useState("");
-  const [bld, setBld] = useState("");
+  const [saved] = useState(() => { try { return JSON.parse(sessionStorage.getItem("rp_homeFilter") || "{}"); } catch { return {}; } });
+  const [tab, setTab] = useState(saved.tab || "all");
+  const [statusFilter, setStatusFilter] = useState(saved.statusFilter || "open");
+  const [cat, setCat] = useState(saved.cat || "");
+  const [bld, setBld] = useState(saved.bld || "");
+  useEffect(() => { try { sessionStorage.setItem("rp_homeFilter", JSON.stringify({ tab, statusFilter, cat, bld })); } catch { /* ไม่จำค่าก็ใช้ได้ */ } }, [tab, statusFilter, cat, bld]);
   const [max, setMax] = useState(60);
 
   const live = useLiveQuery(() => {

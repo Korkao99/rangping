@@ -84,6 +84,8 @@ export default function ReportPage() {
   const locationValid = form.location.mode === "building"
     ? Boolean(form.location.buildingId && form.location.floor)
     : Boolean(form.location.locationPointId && (form.location.locationPointId !== "pin" || form.location.lat));
+  const needsZone = Boolean(point?.name?.includes("ระบุโซน"));
+  const zoneValid = !needsZone || Boolean(form.location.placeNote?.trim());
   const otherValid = !form.items.some((i) => i.subcategoryId === "other") || form.items.find((i) => i.subcategoryId === "other")?.otherText?.trim();
   const prevLocationValid = useRef(locationValid);
   useEffect(() => {
@@ -91,7 +93,7 @@ export default function ReportPage() {
     prevLocationValid.current = locationValid;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locationValid]);
-  const canSubmit = category && form.items.length > 0 && locationValid && otherValid && !busy && !imgBusy;
+  const canSubmit = category && form.items.length > 0 && locationValid && otherValid && zoneValid && !busy && !imgBusy;
 
   const addFiles = async (files) => {
     setImgBusy(true); setError("");
@@ -195,6 +197,7 @@ export default function ReportPage() {
             <div className="stack">
               <input className="input" placeholder={t("ค้นหาอาคาร เช่น 11 หรือ หอสมุด")} value={bSearch} onChange={(e) => setBSearch(e.target.value)} aria-label={t("ค้นหาอาคาร")} />
               <div className="pill-grid" role="group" aria-label={t("อาคาร")}>
+                {buildingsShown.length === 0 && <p className="small muted" style={{ gridColumn: "1 / -1", margin: 0 }}>{t("ไม่พบอาคาร")} <button type="button" className="btn small ghost" onClick={() => setBSearch("")}>{t("ล้างคำค้น")}</button></p>}
                 {buildingsShown.map((b) => <button type="button" key={b.id} className={form.location.buildingId === b.id ? "on" : ""} onClick={() => setLoc({ buildingId: b.id, floor: "" })} title={t(b.name)}>{b.code}</button>)}
               </div>
               {building && <p className="small muted" style={{ margin: 0 }}>{t("อาคาร {code}", { code: building.code })} · {t(building.name)}</p>}
@@ -220,7 +223,7 @@ export default function ReportPage() {
               {point?.id === "pin" && <><p className="small muted" style={{ margin: 0 }}>{t("แตะบนแผนที่ตรงจุดที่พบปัญหา")}</p><CampusMap short onPick={(p) => setLoc(p)} pick={form.location.lat ? { lat: form.location.lat, lng: form.location.lng } : null} /></>}
             </div>
           )}
-          {(building || point) && <Field label={t("รายละเอียดสถานที่ (ถ้ามี)")}><input className="input" value={form.location.placeNote || ""} onChange={(e) => setLoc({ placeNote: e.target.value })} maxLength={120} placeholder={t("เช่น ห้องน้ำหญิงฝั่งลิฟต์")} /></Field>}
+          {(building || point) && <Field label={needsZone ? t("ระบุโซน (จำเป็น)") : t("รายละเอียดสถานที่ (ถ้ามี)")}><input className="input" value={form.location.placeNote || ""} onChange={(e) => setLoc({ placeNote: e.target.value })} maxLength={120} placeholder={needsZone ? t("เช่น โซน B ด้านหลังอาคาร 11") : t("เช่น ห้องน้ำหญิงฝั่งลิฟต์")} /></Field>}
         </section>
       )}
 
@@ -294,7 +297,8 @@ function PhonePrompt({ user }) {
   const submit = async (e) => {
     e.preventDefault(); setError("");
     const p = phone.replace(/\D/g, "");
-    if (!PHONE_RE.test(p)) return setError(t("เบอร์มือถือไม่ถูกต้อง เช่น 0812345678"));
+    if (!p) return setError(t("กรุณากรอกเบอร์มือถือ"));
+    if (!PHONE_RE.test(p)) return setError(t("เบอร์มือถือต้องมี 10 หลัก ขึ้นต้นด้วย 06, 08 หรือ 09 เช่น 0812345678"));
     setBusy(true);
     try { await savePhone(user, p); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   };

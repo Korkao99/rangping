@@ -1,5 +1,5 @@
 import { t } from "../../lib/i18n";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { collection, doc, getDoc, orderBy, query } from "firebase/firestore";
 import { Camera, Copy, Phone, Mail, EyeOff, Eye, Link2, StickyNote, X } from "lucide-react";
@@ -31,9 +31,16 @@ function AdminPanel({ c, lookups }) {
   const uid = s.user.uid;
   const extraTemplates = settings.doneTemplates?.length ? settings.doneTemplates : DONE_TEMPLATES;
 
+  const revRef = useRef(c.revision);
+  revRef.current = c.revision;
   const run = async (fn, ok) => {
     setBusy(true);
-    try { await fn(); if (ok) toast(ok); setDialog(null); }
+    const startRev = revRef.current;
+    try {
+      await fn(); if (ok) toast(ok); setDialog(null);
+      // รอให้ข้อมูลเรื่องฉบับใหม่ (revision ใหม่) มาถึงก่อนปลดปุ่ม กันกดต่อติดกันแล้วใช้ revision เก่า
+      for (let i = 0; i < 30 && revRef.current === startRev; i++) await new Promise((r) => setTimeout(r, 100));
+    }
     catch (e) { toast(errorMessage(e), { error: true }); }
     finally { setBusy(false); }
   };
@@ -157,7 +164,7 @@ function Notes({ caseId, uid, toast }) {
 }
 
 function DoneDialog({ c, templates, lookups, busy, onClose, onSubmit }) {
-  const [note, setNote] = useState(templates[0]);
+  const [note, setNote] = useState("");
   const [unfixed, setUnfixed] = useState("");
   const [after, setAfter] = useState([]);
   const [imgBusy, setImgBusy] = useState(false);
@@ -180,6 +187,7 @@ function DoneDialog({ c, templates, lookups, busy, onClose, onSubmit }) {
         <div className="row">{templates.map((tpl) => <button key={tpl} type="button" className={`btn small ${note === tpl ? "primary" : ""}`} onClick={() => setNote(tpl)}>{t(tpl)}</button>)}</div>
         <Field label={t("ข้อความสรุปถึงผู้แจ้ง")}><textarea className="textarea" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} /></Field>
         {needsUnfixed && <Field label={t("ยังไม่ได้ติ๊ก {n} รายการ: ระบุเหตุผล", { n: remaining.length })} hint={remaining.map((i) => t(lookups.sub(c.categoryId, i.subcategoryId)?.name)).join(", ")}><input className="input" value={unfixed} onChange={(e) => setUnfixed(e.target.value)} /></Field>}
+        <p className="small muted" style={{ margin: 0 }}>{t("ข้อความนี้จะส่งถึงผู้แจ้งของเรื่อง {code}", { code: caseCode(c.id) })}</p>
         <Field label={t("รูปหลังแก้ไข (ไม่บังคับ สูงสุด 3 รูป)")}>
           <div className="gallery">
             {after.map((img, i) => (

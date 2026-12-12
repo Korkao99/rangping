@@ -136,7 +136,7 @@ img { max-width: 100%; display: block; }
 .badge.plain::before { display: none; }
 .empty { text-align: center; padding: 44px 18px; color: var(--muted); }
 .empty svg { color: var(--line-2); margin: 0 auto 10px; }
-.tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin-bottom: 14px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .tabs a, .tabs button { flex-shrink: 0; border: 1px solid var(--line); background: var(--surface); padding: 8px 16px; border-radius: 999px; text-decoration: none; color: var(--ink-2); cursor: pointer; min-height: 40px; font-size: 15px; }
 .tabs .on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }

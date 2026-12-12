@@ -1,5 +1,5 @@
 import {
-  collection, deleteDoc, deleteField, doc, getDoc, getDocs, increment, limit, query, runTransaction, serverTimestamp,
+  collection, deleteDoc, deleteField, doc, getDoc, getDocFromServer, getDocs, increment, limit, query, runTransaction, serverTimestamp,
   setDoc, Timestamp, updateDoc, where, writeBatch, orderBy,
 } from "firebase/firestore";
 import {
@@ -127,6 +127,8 @@ export async function changeUsername(uid, profile, username) {
 let deletingAccount = false; // กำลังลบบัญชี: ห้ามสร้างโปรไฟล์ใหม่ทับ
 export async function autoCreateProfile(user) {
   if (deletingAccount) return;
+  // มีโปรไฟล์อยู่แล้วบนเซิร์ฟเวอร์ (เช่น แคชในเครื่องยังไม่ทัน) ไม่ต้องสร้างซ้ำ
+  try { if ((await getDocFromServer(doc(db, "users", user.uid))).exists()) return; } catch { /* ออฟไลน์: ลองสร้างตามปกติ */ }
   const base = ((user.email || "").split("@")[0].replace(/[^a-zA-Z0-9_.]/g, "").slice(0, 12)) || "user";
   const stem = base.length >= 3 ? base : `${base}user`.slice(0, 12);
   for (let i = 0; i < 6; i++) {

@@ -53,7 +53,7 @@ export const fmtDate = (ts) => (ts?.toDate ? ts.toDate().toLocaleString(dateLoca
 
 export function CaseCard({ c, lookups, to }) {
   const cat = lookups.cat[c.categoryId];
-  const names = (c.items || []).map((i) => lookups.sub(c.categoryId, i.subcategoryId)?.name || i.otherText).filter(Boolean);
+  const names = (c.items || []).map((i) => (i.otherText ? `${t(lookups.sub(c.categoryId, i.subcategoryId)?.name || "อื่น ๆ")}: ${i.otherText}` : t(lookups.sub(c.categoryId, i.subcategoryId)?.name || ""))).filter(Boolean);
   return (
     <Link to={to} className={`case-card ${c.priority === "urgent" ? "urgent" : ""}`}>
       {c.coverThumb ? <img className="thumb" src={c.coverThumb} alt="" loading="lazy" /> : <span className="thumb"><CatIcon name={cat?.icon} size={26} /></span>}
@@ -62,7 +62,7 @@ export function CaseCard({ c, lookups, to }) {
           <StatusBadge status={c.status} />
           <PriorityBadge priority={c.priority} />
         </div>
-        <div className="title" style={{ marginTop: 6 }}>{names.slice(0, 2).join(", ") || cat?.name}{names.length > 2 ? ` +${names.length - 2}` : ""}</div>
+        <div className="title" style={{ marginTop: 6 }}>{names.slice(0, 2).join(", ") || t(cat?.name)}{names.length > 2 ? ` +${names.length - 2}` : ""}</div>
         <div className="meta"><MapPin size={13} style={{ verticalAlign: -2 }} /> {lookups.placeText(c.location)}</div>
         <div className="meta">{caseCode(c.id)} · {timeAgo(c.createdAt)}{c.voteCount ? <> · <ThumbsUp size={12} style={{ verticalAlign: -1 }} /> {c.voteCount}</> : null}</div>
       </div>
@@ -172,7 +172,7 @@ export function useOnline() {
 
 export function Lightbox({ src, onClose }) {
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); document.addEventListener("keydown", k); return () => document.removeEventListener("keydown", k); }, [onClose]);
-  return <div className="lightbox" onClick={onClose} role="dialog" aria-label={t("ภาพเต็มจอ")}>{src ? <img src={src} alt="" /> : <ImageOff color="#fff" />}</div>;
+  return <div className="lightbox" onClick={onClose} role="dialog" aria-label={t("ภาพเต็มจอ")}>{src ? <img src={src} alt="" /> : <ImageOff color="#fff" />}<button type="button" className="btn small" style={{ position: "fixed", top: "calc(12px + env(safe-area-inset-top, 0px))", right: 12 }} onClick={onClose}>{t("ปิดรูป")}</button></div>;
 }
 
 export function Field({ label, hint, children }) {
