@@ -265,3 +265,12 @@ test("เปลี่ยนชื่อผู้ใช้: ต้องจอง
   await assertFails(rename(a, "alice", "alice2", "Alice3"));                              // ยังไม่ครบ 7 วัน
   await assertSucceeds(getDoc(doc(as("bob"), "usernames", "alice")));                     // ปล่อยชื่อเก่าแล้ว (ว่าง = อ่านได้แต่ไม่มีเอกสาร)
 });
+
+test("BUG-7: ปล่อยชื่อผู้ใช้ทิ้งโดยบัญชียังใช้ชื่อเดิมอยู่ไม่ได้ (กันคนอื่นฉวยชื่อไปสวมรอย)", async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), "usernames", "alice"), { uid: "alice" }); });
+  const a = as("alice");
+  await assertFails(deleteDoc(doc(a, "usernames", "alice")));                     // ลบเฉพาะชื่อ แต่ users/alice ยังใช้ชื่อนี้
+  const w = writeBatch(a);                                                        // ลบบัญชีทั้งชุด (ทำได้ตามปกติ)
+  w.delete(doc(a, "usernames", "alice")); w.delete(doc(a, "users", "alice"));
+  await assertSucceeds(w.commit());
+});

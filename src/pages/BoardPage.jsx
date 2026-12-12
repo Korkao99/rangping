@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { collection, limit, orderBy, query } from "firebase/firestore";
+import { collection, limit, orderBy, query, where } from "firebase/firestore";
+import { mergePosts } from "../lib/posts";
 import { MessageCircle, MessagesSquare, Pin, Send } from "lucide-react";
 import { db } from "../lib/firebase";
 import { useSession } from "../lib/session";
@@ -27,7 +28,8 @@ export default function BoardPage() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const live = useLiveQuery(() => query(collection(db, "posts"), orderBy("createdAt", "desc"), limit(100)), []);
-  const posts = useMemo(() => [...live.docs].sort((a, b) => (b.pinned === true) - (a.pinned === true)), [live.docs]);
+  const pinnedLive = useLiveQuery(() => query(collection(db, "posts"), where("pinned", "==", true), limit(20)), []);
+  const posts = useMemo(() => mergePosts(live.docs, pinnedLive.docs), [live.docs, pinnedLive.docs]);
 
   const submit = async (e) => {
     e.preventDefault();

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { collection, doc, getDocs, onSnapshot, query, getDoc } from "firebase/firestore";
 import { db, firebaseConfigured } from "./firebase";
 import { t } from "./i18n";
@@ -36,12 +36,20 @@ export function useLiveQuery(makeQuery, deps, { enabled = true } = {}) {
 
 export function useLiveDoc(path, deps, { enabled = true } = {}) {
   const [state, setState] = useState({ loading: true, data: null, error: null });
+  const waited = useRef(false);
   useEffect(() => {
     if (!enabled || !firebaseConfigured || !path) { setState({ loading: false, data: null, error: null }); return; }
     const ref = doc(db, ...path);
-    return onSnapshot(ref,
-      (snap) => setState({ loading: false, data: snap.exists() ? { id: snap.id, ...snap.data() } : null, error: null }),
+    waited.current = false;
+    const timer = setTimeout(() => { waited.current = true; setState((s) => (s.loading ? { loading: false, data: null, error: null } : s)); }, 4000);
+    const unsub = onSnapshot(ref, { includeMetadataChanges: true },
+      // เอกสารที่ "ไม่มี" จากแคชในเครื่องยังไม่ใช่คำตอบ: รอเซิร์ฟเวอร์ก่อน (กันขึ้น "ไม่พบเรื่อง" ตอนเปิดลิงก์ในแท็บใหม่) · ออฟไลน์รอไม่เกิน 4 วินาที
+      (snap) => {
+        if (!snap.exists() && snap.metadata.fromCache && !waited.current) return;
+        setState({ loading: false, data: snap.exists() ? { id: snap.id, ...snap.data() } : null, error: null });
+      },
       (error) => setState({ loading: false, data: null, error }));
+    return () => { clearTimeout(timer); unsub(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, enabled]);
   return state;

@@ -1,6 +1,7 @@
 import React, { Fragment, useState } from "react";
 import { Languages } from "lucide-react";
 import { EN } from "../i18n";
+import { translate } from "./translate";
 
 // ภาษาเก็บในตัวแปรโมดูล + localStorage · เปลี่ยนภาษาแล้ว remount ทั้งแอป (key) ทุกคอมโพเนนต์จึงเรียก t() ใหม่เอง
 const KEY = "rp_lang";
@@ -13,12 +14,7 @@ export const getLang = () => lang;
 export const dateLocale = () => (lang === "en" ? "en-GB" : "th-TH");
 
 // t("ข้อความไทย") หรือ t("แจ้งแล้ว {n} คน", { n }) · ข้อความไทยต้นฉบับเป็นคีย์
-export function t(s, vars) {
-  if (typeof s !== "string") return s;
-  let out = lang === "en" ? (EN[s] ?? s) : s;
-  if (vars) out = out.replace(/\{(\w+)\}/g, (m, k) => (vars[k] ?? m));
-  return out;
-}
+export const t = (s, vars) => translate(s, lang, EN, vars);
 
 export function setLang(next) {
   if (next === lang) return;

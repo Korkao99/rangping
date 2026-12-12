@@ -195,7 +195,10 @@ service cloud.firestore {
       allow get: if signedIn();
       allow create: if sessionValid() && request.resource.data.uid == request.auth.uid
         && getAfter(userPath(request.auth.uid)).data.usernameLower == lower;
-      allow delete: if sessionValid() && resource.data.uid == request.auth.uid;
+      // ปล่อยชื่อได้เมื่อบัญชีเลิกใช้ชื่อนี้แล้ว (เปลี่ยนชื่อ) หรือบัญชีถูกลบใน batch เดียวกัน · ห้ามปล่อยทิ้งโดยยังใช้ชื่อเดิม (กันผู้อื่นฉวยชื่อสวมรอย)
+      allow delete: if sessionValid() && resource.data.uid == request.auth.uid
+        && (!existsAfter(userPath(request.auth.uid))
+          || getAfter(userPath(request.auth.uid)).data.usernameLower != lower);
       allow update: if false;
     }
 

@@ -58,11 +58,11 @@ export const PRIORITY = {
 };
 
 export const highestPriority = (list) =>
-  list.reduce((best, p) => (PRIORITY[p] && PRIORITY[p].rank < PRIORITY[best].rank ? p : best), "low");
+  list.reduce((best, p) => (Object.hasOwn(PRIORITY, p) && PRIORITY[p].rank < PRIORITY[best].rank ? p : best), "low");
 
 // ตรวจข้อมูลที่ต้องมีของการกระทำ คืนข้อความผิดพลาดหรือ null
 export function validateAction(action, status, input, items = []) {
-  const a = ACTIONS[action];
+  const a = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : null;
   if (!a) return "ไม่รู้จักการกระทำนี้";
   if (!a.from.includes(status)) return "ทำรายการนี้กับสถานะปัจจุบันไม่ได้";
   if (a.needs?.includes("doneNote") && !input.doneNote?.trim()) return "กรุณาใส่ข้อความสรุป";
@@ -70,13 +70,14 @@ export function validateAction(action, status, input, items = []) {
     return "ยังมีรายการที่ไม่ได้ติ๊กว่าแก้แล้ว กรุณาระบุเหตุผล";
   if (a.needs?.includes("infoNote") && !input.infoNote?.trim()) return "กรุณาระบุข้อมูลที่ต้องการ";
   if (a.needs?.includes("rejectReason")) {
-    if (!REJECT_REASONS[input.rejectReason]) return "กรุณาเลือกเหตุผล";
+    if (!Object.hasOwn(REJECT_REASONS, input.rejectReason)) return "กรุณาเลือกเหตุผล";
     if (input.rejectReason === "OTHER" && !input.rejectNote?.trim()) return "กรุณาระบุเหตุผล";
   }
   return null;
 }
 
 export const caseCode = (id) => {
+  if (!/^\d+-\d+$/.test(String(id ?? ""))) return String(id ?? "");
   const [year, n] = String(id).split("-");
   return `RP-${year}-${String(n).padStart(5, "0")}`;
 };

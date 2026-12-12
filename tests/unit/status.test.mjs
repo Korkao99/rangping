@@ -49,3 +49,31 @@ test("เลขเรื่องและความเร่งด่วน",
   assert.equal(highestPriority(["normal", "urgent", "low"]), "urgent");
   assert.equal(highestPriority(["low", "high"]), "high");
 });
+
+// ---------- บั๊กที่พบจากการตรวจโค้ด (ต้องผ่านหลังแก้)
+test("BUG-1: ชื่อการกระทำที่ไม่มีจริง (แม้ตรงกับชื่อใน Object.prototype) ต้องคืนข้อความผิดพลาด ไม่ throw", () => {
+  for (const bad of ["constructor", "toString", "hasOwnProperty", "__proto__", "nope"]) {
+    let r;
+    assert.doesNotThrow(() => { r = validateAction(bad, "NEW", {}); }, bad);
+    assert.equal(typeof r, "string", bad);
+  }
+});
+
+test("BUG-2: เหตุผลปฏิเสธที่ไม่อยู่ในรายการ (เช่น toString) ต้องไม่ผ่านการตรวจ", () => {
+  for (const bad of ["toString", "constructor", "__proto__", "valueOf"]) {
+    assert.ok(validateAction("reject", "NEW", { rejectReason: bad }), bad);
+  }
+});
+
+test("BUG-3: caseCode ของรหัสที่รูปแบบผิดต้องไม่แสดงคำว่า undefined", () => {
+  assert.equal(caseCode("2026-17"), "RP-2026-00017");
+  assert.ok(!caseCode("garbage").includes("undefined"));
+  assert.ok(!caseCode("").includes("undefined"));
+  assert.ok(!caseCode(undefined).includes("undefined-undefined"));
+});
+
+test("BUG-4: highestPriority ไม่ถูกหลอกด้วยค่าที่ไม่รู้จัก และรายการว่างได้ low", () => {
+  assert.equal(highestPriority([]), "low");
+  assert.equal(highestPriority(["constructor", "high", "toString"]), "high");
+  assert.equal(highestPriority(["normal", "urgent", "low"]), "urgent");
+});

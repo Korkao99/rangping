@@ -95,7 +95,7 @@ export async function signUpEmail(email, password) {
 export const signInEmail = (email, password) => signInWithEmailAndPassword(auth, email.trim(), password);
 export const resetPassword = (email) => sendPasswordResetEmail(auth, email.trim(), { url: `${location.origin}/login` });
 export const resendVerification = () => sendEmailVerification(auth.currentUser, { url: `${location.origin}/` });
-export const logout = () => signOut(auth);
+export const logout = () => { try { sessionStorage.removeItem("rp_viewAs"); sessionStorage.removeItem("rp_homeFilter"); } catch { /* ข้าม */ } return signOut(auth); };
 
 export async function usernameAvailable(username) {
   const snap = await getDoc(doc(db, "usernames", username.toLowerCase()));
